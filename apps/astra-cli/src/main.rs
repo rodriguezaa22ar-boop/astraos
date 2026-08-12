@@ -1,5 +1,7 @@
 mod context;
+mod handoff_commands;
 mod knowledge;
+mod node;
 mod project;
 
 use astra_config::{config_path, load, save, Config};
@@ -50,6 +52,14 @@ enum Commands {
         #[command(subcommand)]
         command: knowledge::KnowledgeCommands,
     },
+    Node {
+        #[command(subcommand)]
+        command: node::NodeCommands,
+    },
+    Handoff {
+        #[command(subcommand)]
+        command: handoff_commands::HandoffCommands,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -72,35 +82,28 @@ enum ContextCommands {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommands {
-    /// List registered projects in deterministic order.
     List,
-    /// Inspect a registered project through the project context engine.
     Inspect(ProjectInspectArgs),
-    /// Discover supported, read-only actions for a registered project.
     Commands(ProjectCommandsArgs),
-    /// Evaluate a discovered action through the dry-run policy.
     Run(ProjectRunArgs),
-    /// Build a read-only, evidence-backed understanding report.
     Understand(ProjectUnderstandArgs),
-    /// Inspect persisted operator responses.
     Responses {
         #[command(subcommand)]
         command: project::ProjectResponsesCommands,
     },
-    /// Govern derived project insights.
     Insight {
         #[command(subcommand)]
         command: project::ProjectInsightCommands,
     },
-    /// Add operator context to an intelligence target.
     Annotate(project::ProjectAnnotateArgs),
-    /// Manage draft and active operator-response lifecycle.
     Response {
         #[command(subcommand)]
         command: project::ProjectResponseCommands,
     },
-    /// Create a project scaffold (legacy behavior under an explicit command).
-    Create { kind: String, name: String },
+    Create {
+        kind: String,
+        name: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -121,35 +124,27 @@ struct ProjectCommandsArgs {
 
 #[derive(Debug, Args)]
 struct ProjectRunArgs {
-    /// Registered project name.
     #[arg(value_name = "NAME")]
     name: String,
-    /// Discovered action: build, check, or test.
     #[arg(value_name = "ACTION")]
     action: String,
     /// Evaluate policy and print the execution plan without starting a process.
     #[arg(long)]
     dry_run: bool,
-    /// Print deterministic JSON.
     #[arg(long)]
     json: bool,
 }
 
 #[derive(Debug, Args)]
 struct ProjectUnderstandArgs {
-    /// Registered project name.
     #[arg(value_name = "NAME")]
     name: String,
-    /// Print deterministic, versioned JSON.
     #[arg(long)]
     json: bool,
-    /// Show untouched Milestone 13 intelligence.
     #[arg(long, conflicts_with_all = ["explain", "require_resolved"])]
     base: bool,
-    /// Include operator-response provenance and lifecycle.
     #[arg(long)]
     explain: bool,
-    /// Fail if governing authority remains unresolved.
     #[arg(long)]
     require_resolved: bool,
 }
@@ -211,8 +206,10 @@ impl From<String> for CliError {
     }
 }
 
-fn adapt(result: Result<(), String>) -> Result<(), CliError> {
-    result.map_err(CliError::from)
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
 }
 
 fn run() -> Result<(), CliError> {
@@ -239,7 +236,13 @@ fn run() -> Result<(), CliError> {
         Commands::Config { command } => adapt(config_command(command)),
         Commands::Context(arguments) => adapt(context_command(arguments)),
         Commands::Knowledge { command } => adapt(knowledge::run(command)),
+        Commands::Node { command } => node::run(command).map_err(|e| e.into()),
+        Commands::Handoff { command } => handoff_commands::run(command).map_err(|e| e.into()),
     }
+}
+
+fn adapt(result: Result<(), String>) -> Result<(), CliError> {
+    result.map_err(CliError::from)
 }
 
 fn context_command(arguments: ContextArgs) -> Result<(), String> {
@@ -266,7 +269,6 @@ fn config_command(command: ConfigCommands) -> Result<(), String> {
         }
         ConfigCommands::Init { force } => {
             let path = config_path();
-
             if path.exists() && !force {
                 return Err(format!(
                     "configuration already exists at {}; use --force to overwrite it",
@@ -294,11 +296,9 @@ fn workspace_command(command: WorkspaceCommands) -> Result<(), String> {
 
 fn list_workspaces() -> Result<(), String> {
     let config = load().map_err(|error| error.to_string())?;
-
     for (name, path) in list_workspace_entries(&config) {
         println!("{name}\t{path}");
     }
-
     Ok(())
 }
 
@@ -306,7 +306,6 @@ fn add_workspace(name: &str, path: &str, force: bool) -> Result<(), String> {
     let mut config = load().map_err(|error| error.to_string())?;
     add_workspace_entry(&mut config, name, path, force).map_err(|error| error.to_string())?;
     save(&config).map_err(|error| error.to_string())?;
-
     println!("✓ Added workspace {name}");
     Ok(())
 }
@@ -315,14 +314,12 @@ fn remove_workspace(name: &str) -> Result<(), String> {
     let mut config = load().map_err(|error| error.to_string())?;
     remove_workspace_entry(&mut config, name).map_err(|error| error.to_string())?;
     save(&config).map_err(|error| error.to_string())?;
-
     println!("✓ Removed workspace {name}");
     Ok(())
 }
 
 fn dashboard() -> Result<(), String> {
     let config = load().map_err(|error| error.to_string())?;
-
     println!("════════════════════════════════════════════════════");
     println!("              ASTRA COMMAND CENTER");
     println!("════════════════════════════════════════════════════");
@@ -366,11 +363,9 @@ fn dashboard() -> Result<(), String> {
 
 fn doctor() -> Result<(), String> {
     println!("AstraOS Doctor\n");
-
     let required = [
         "brew", "git", "gh", "node", "npm", "pnpm", "python3", "uv", "jq", "yq", "rg", "fd", "fzf",
     ];
-
     let mut failures = 0;
 
     for tool in required {
@@ -416,7 +411,6 @@ fn open_workspace(name: &str, create: bool) -> Result<(), String> {
                 path.display()
             ));
         }
-
         fs::create_dir_all(&path)
             .map_err(|error| format!("could not create workspace {}: {error}", path.display()))?;
     }
@@ -454,14 +448,12 @@ fn create_project(kind: &str, name: &str) -> Result<(), String> {
     }
 
     let path = astra_root(&config).join("projects").join(name);
-
     if path.exists() {
         return Err(format!("project already exists: {}", path.display()));
     }
 
     fs::create_dir_all(&path)
         .map_err(|error| format!("could not create project directory: {error}"))?;
-
     run_in_directory(&path, "git", &["init", "-b", "main"])?;
 
     let result = match kind {
@@ -481,7 +473,6 @@ fn create_project(kind: &str, name: &str) -> Result<(), String> {
         format!("# {name}\n\nCreated with AstraOS.\n"),
     )
     .map_err(|error| format!("could not write README.md: {error}"))?;
-
     let _ = run_in_directory(&path, "git", &["add", "."]);
     let _ = run_in_directory(&path, "git", &["commit", "-m", "chore: initialize project"]);
 
@@ -505,39 +496,33 @@ fn create_node_project(path: &Path) -> Result<(), String> {
         ],
     )?;
     run_in_directory(path, "npx", &["tsc", "--init"])?;
-
-    fs::create_dir_all(path.join("src")).map_err(|error| error.to_string())?;
-    fs::create_dir_all(path.join("test")).map_err(|error| error.to_string())?;
+    fs::create_dir_all(path.join("src")).map_err(|e| e.to_string())?;
     fs::write(
         path.join("src/index.ts"),
         "export function main(): void {\n  console.log(\"Astra project ready.\");\n}\n\nmain();\n",
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|e| e.to_string())?;
     fs::write(
         path.join(".gitignore"),
         "node_modules/\ndist/\n.env\n.DS_Store\ncoverage/\n",
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 fn create_python_project(path: &Path) -> Result<(), String> {
     run_in_directory(path, "uv", &["init"])?;
-    fs::create_dir_all(path.join("tests")).map_err(|error| error.to_string())?;
+    fs::create_dir_all(path.join("tests")).map_err(|e| e.to_string())?;
     fs::write(
         path.join(".gitignore"),
         ".venv/\n__pycache__/\n.pytest_cache/\n.env\n.DS_Store\n",
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 fn create_static_project(path: &Path) -> Result<(), String> {
-    fs::write(
-        path.join("index.html"),
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n  <title>Astra Project</title>\n</head>\n<body>\n  <main><h1>Astra Project Ready</h1></main>\n</body>\n</html>\n",
-    )
-    .map_err(|error| error.to_string())?;
+    fs::write(path.join("index.html"), "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n  <title>Astra Project</title>\n</head>\n<body>\n  <main><h1>Astra Project Ready</h1></main>\n</body>\n</html>\n").map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -561,7 +546,6 @@ fn run_in_directory(directory: &Path, command: &str, args: &[&str]) -> Result<()
         .args(args)
         .status()
         .map_err(|error| format!("failed to run {command}: {error}"))?;
-
     if status.success() {
         Ok(())
     } else {
